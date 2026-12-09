@@ -1,0 +1,27 @@
+{
+  "default_policy_version": "v1.0-baseline",
+  "window": {
+    "late_grace_ms": 2500,
+    "max_batch_size": 512
+  },
+  "normalization": {
+    "min_scale_floor": 1e-6,
+    "max_abs_feature": 1000000000000.0,
+    "sentinels": [-9999.0, -999.0, -999.9, 1e30, -1e30]
+  },
+  "regression": {
+    "ridge_lambda": 0.0001,
+    "base_lr": 0.08,
+    "decay_rate": 0.96,
+    "clip_norm": 5.0,
+    "min_lr": 0.0001
+  },
+  "outlier_gate": {
+    "max_parity_drift": 1e-6,
+    "acoustic_spike_db": 132.0,
+    "residual_z_quarantine": 5.5,
+    "tail_cavitation_sigma": 0.45,
+    "tail_downweight": 0.65,
+    "max_quarantine_ratio": 0.35
+  }
+}
