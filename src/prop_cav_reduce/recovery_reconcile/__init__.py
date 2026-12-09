@@ -1,0 +1,85 @@
+"""Recovery reconciliation (复原对账): withdrawal tombstones, exclusion accounting,
+out-of-order shard/full-round parity, ledger-aligned alerts, and autonomous
+release planning with thousand-group cost/memory baseline guards."""
+
+from .contracts import (
+    EXCL_ABNORMAL_SPIKE,
+    EXCL_BAD_TAP_HOLE,
+    EXCL_INVALID_METADATA,
+    EXCL_NON_FINITE,
+    EXCL_PADDING,
+    EXCL_WINDOW_REJECTED,
+    EXCL_WITHDRAWN_BATCH,
+    PUBLICATION_DEGRADED,
+    PUBLICATION_PUBLISHED,
+    PUBLICATION_RECONCILING,
+    STRATEGY_AUTO,
+    STRATEGY_FULL,
+    STRATEGY_STAGED,
+    BatchAccount,
+    ExcludedRecord,
+    RecoveryBenchMetrics,
+    RecoveryError,
+    RecoveryPlan,
+    RecoveryPolicy,
+    ReconciliationParityError,
+    ReconciliationReport,
+    ReleaseNotReadyError,
+    ShardAccount,
+)
+from .service import (
+    BatchInput,
+    RecoveryReconciler,
+    baseline_full_recompute,
+    build_recovery_fixture,
+    new_reconciliation_id,
+    plan_recovery,
+    reconcile_batches,
+    run_recovery_benchmark,
+    run_recovery_benchmark_with_report,
+)
+
+# Descriptive aliases for callers that prefer the "service/manager" vocabulary.
+ReconciliationService = RecoveryReconciler
+RecoveryService = RecoveryReconciler
+RecoveryManager = RecoveryReconciler
+ReconciliationEngine = reconcile_batches
+
+__all__ = [
+    "EXCL_ABNORMAL_SPIKE",
+    "EXCL_BAD_TAP_HOLE",
+    "EXCL_INVALID_METADATA",
+    "EXCL_NON_FINITE",
+    "EXCL_PADDING",
+    "EXCL_WINDOW_REJECTED",
+    "EXCL_WITHDRAWN_BATCH",
+    "PUBLICATION_DEGRADED",
+    "PUBLICATION_PUBLISHED",
+    "PUBLICATION_RECONCILING",
+    "STRATEGY_AUTO",
+    "STRATEGY_FULL",
+    "STRATEGY_STAGED",
+    "BatchAccount",
+    "BatchInput",
+    "ExcludedRecord",
+    "RecoveryBenchMetrics",
+    "RecoveryError",
+    "RecoveryManager",
+    "RecoveryPlan",
+    "RecoveryPolicy",
+    "RecoveryReconciler",
+    "RecoveryService",
+    "ReconciliationEngine",
+    "ReconciliationParityError",
+    "ReconciliationReport",
+    "ReconciliationService",
+    "ReleaseNotReadyError",
+    "ShardAccount",
+    "baseline_full_recompute",
+    "build_recovery_fixture",
+    "new_reconciliation_id",
+    "plan_recovery",
+    "reconcile_batches",
+    "run_recovery_benchmark",
+    "run_recovery_benchmark_with_report",
+]

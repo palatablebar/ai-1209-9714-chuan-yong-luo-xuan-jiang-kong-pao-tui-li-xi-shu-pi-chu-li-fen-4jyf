@@ -14,4 +14,13 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 PYTHONPATH=src python3 -m pytest -q
 ```
 
-请优先使用仓库自带的 CLI 子命令（如 `demo`/`run`、`bench`、`fuzz`/`fault-replay`）进行终端探测、压测与对抗验证；启动服务时直接沿用 README 里的本地命令，去掉 `docker compose exec -T app`。
+请优先使用仓库自带的 CLI 子命令（如 `demo`/`run`、`bench`、`fuzz`/`fault-replay`、`recover`/`reconcile`、`recover-bench`）进行终端探测、压测与对抗验证；启动服务时直接沿用 README 里的本地命令，去掉 `docker compose exec -T app`。
+
+复原对账（撤回批/坏孔/异常尖峰不入账、乱序分片与整轮拟合一致、并发重演预警随账更新、撤回批不可复活、系统自动决定恢复发布）：
+
+```sh
+PYTHONPATH=src python3 -m prop_cav_reduce.cli recover --items 600
+PYTHONPATH=src python3 -m prop_cav_reduce.cli recover --strategy staged
+PYTHONPATH=src python3 -m prop_cav_reduce.cli recover-bench --items 1000 --batch-size 50
+make recover recover-bench
+```

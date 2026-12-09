@@ -14,11 +14,17 @@ from prop_cav_reduce.cavitation_norm.service import (
     compute_shifted_feature_stats,
     normalize_tunnel_samples,
 )
-from prop_cav_reduce.hydro_ckpt_wal.contracts import StalePolicyError
+from prop_cav_reduce.hydro_ckpt_wal.contracts import BatchWithdrawnError, StalePolicyError
 from prop_cav_reduce.hydro_ckpt_wal.service import HydroLedgerStore, compute_payload_digest
 from prop_cav_reduce.prop_parity_suite.service import (
     generate_synthetic_tunnel_runs,
     run_five_way_parity,
+)
+from prop_cav_reduce.recovery_reconcile.contracts import RecoveryPolicy
+from prop_cav_reduce.recovery_reconcile.service import (
+    RecoveryReconciler,
+    build_recovery_fixture,
+    run_recovery_benchmark_with_report,
 )
 from prop_cav_reduce.thrust_coeff_accum.contracts import AccumScheduleConfig
 from prop_cav_reduce.thrust_coeff_accum.service import (
@@ -40,10 +46,103 @@ class HydroCoordinator:
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self.ledger = HydroLedgerStore(db_path=db_path, feature_dim=7)
+        self.recovery = RecoveryReconciler(self)
 
     def close(self) -> None:
         """Close the backing WAL ledger."""
         self.ledger.close()
+
+    # -- Recovery reconciliation facade (复原对账) -------------------------
+    def withdraw_batch(
+        self,
+        batch_id: str,
+        reason: str = "water_tunnel_blocked_hole_withdrawal",
+        category: str = "blocked_hole_batch",
+        expected_revision: int | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Withdraw a batch and plant a durable tombstone that retries/rollback cannot remove."""
+        withdrawal = self.recovery.withdraw_batch(
+            batch_id=batch_id, reason=reason, category=category,
+            expected_revision=expected_revision, detail=detail,
+        )
+        return {
+            "withdrawal": withdrawal,
+            "alerts": self.ledger.get_alert_summary(),
+            "publication": self.ledger.get_publication_state(),
+            "state": self.ledger.get_state_summary(),
+        }
+
+    def reconcile_recovery(
+        self,
+        strategy: str = "auto",
+        auto_publish: bool = True,
+        parity_tolerance: float | None = None,
+        full_recompute_max_samples: int | None = None,
+        max_stage_alerts: int | None = None,
+        reconciliation_id: str | None = None,
+        recovery_policy: RecoveryPolicy | None = None,
+    ) -> dict[str, Any]:
+        """Run recovery reconciliation; the system chooses full vs staged and publication timing."""
+        if recovery_policy is None:
+            kwargs: dict[str, Any] = {}
+            if parity_tolerance is not None:
+                kwargs["parity_tolerance"] = parity_tolerance
+            if full_recompute_max_samples is not None:
+                kwargs["full_recompute_max_samples"] = full_recompute_max_samples
+            if max_stage_alerts is not None:
+                kwargs["max_stage_alerts"] = max_stage_alerts
+            recovery_policy = RecoveryPolicy(**kwargs) if kwargs else RecoveryPolicy()
+        report = self.recovery.reconcile(
+            strategy=strategy, auto_publish=auto_publish,
+            recovery_policy=recovery_policy, reconciliation_id=reconciliation_id,
+        )
+        return {
+            "report": report.to_dict(),
+            "state": self.ledger.get_state_summary(),
+            "alerts": self.ledger.list_alerts(limit=100),
+        }
+
+    # Short aliases for callers that use the recovery/reconciliation vocabulary.
+    recover = reconcile_recovery
+    reconcile = reconcile_recovery
+
+    def get_alerts(self, limit: int = 100, status: str | None = None) -> dict[str, Any]:
+        """Return the durable alert board (warnings advance with ledger updates)."""
+        return self.ledger.list_alerts(limit=limit, status=status)
+
+    def get_recovery_state(self) -> dict[str, Any]:
+        """Return publication state, alert counters, tombstones, and past runs."""
+        return self.recovery.recovery_state()
+
+    def run_recovery_demo(
+        self, items: int = 600, seed: int = 2026,
+        strategy: str = "auto", auto_publish: bool = True,
+    ) -> dict[str, Any]:
+        """Build the withdrawal-incident fixture and reconcile it end to end."""
+        fixture = build_recovery_fixture(coordinator=self, items=items, batch_size=50, seed=seed)
+        pre_state = self.ledger.get_state_summary()
+        result = self.reconcile_recovery(strategy=strategy, auto_publish=auto_publish)
+        report = result["report"]
+        return {
+            "scenario": {
+                "withdrawn_batch_id": fixture["withdrawn_batch_id"],
+                "healthy_batch_ids": fixture["healthy_batch_ids"],
+                "pre_recovery_checkpoint_id": fixture["pre_recovery_checkpoint_id"],
+                "pre_recovery_batch_id": fixture["pre_recovery_batch_id"],
+                "injected_bad_hole_sample": fixture["injected_bad_hole_sample"],
+                "injected_spike_sample": fixture["injected_spike_sample"],
+                "pre_recovery_latest_batch": pre_state["latest_checkpoint"]["batch_id"],
+            },
+            "reconciliation": report,
+            "state": result["state"],
+            "alerts": result["alerts"],
+        }
+
+    def run_recovery_benchmark(self, items: int = 1000, batch_size: int = 50, seed: int = 42) -> dict[str, Any]:
+        """Run the thousand-group recovery vs full-round baseline benchmark."""
+        metrics, report = run_recovery_benchmark_with_report(items=items, batch_size=batch_size, seed=seed)
+        return {"metrics": metrics.__dict__, "report": report.to_dict()}
 
     def process_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ingest, normalize, reduce, gate, and commit a cavitation tunnel batch."""
@@ -161,11 +260,19 @@ class HydroCoordinator:
         step_res = apply_accumulated_step(acc_state, accum_cfg)
 
         digest = compute_payload_digest({"batch_id": batch_id, "policy_version": requested_version, "samples": raw_samples})
+        commit_options = {
+            "window_start_ms": win_start,
+            "window_end_ms": win_end,
+            "late_grace_ms": late_grace,
+            "batch_size": micro_batch_size,
+            "pad_to_multiple": bool(payload.get("pad_to_multiple", False)),
+        }
         receipt = self.ledger.commit_batch(
             batch_id, digest, active_policy.policy_version, expected_revision,
             clean_moments.count, len(gate_decision.quarantined), parity_diff,
             step_res.state.step_index, step_res.state.weights, step_res.state.bias,
             clean_sol.coefficients, clean_sol.intercept, clean_moments.count,
+            raw_samples=raw_samples, options=commit_options,
         )
         return {
             "receipt": asdict(receipt),
@@ -244,7 +351,79 @@ class HydroCoordinator:
         except StalePolicyError:
             stale_blocked = True
         checks["rollback_freezes_superseded"] = rb["rollback"]["frozen_batches"] >= 1 and stale_blocked
+
+        # ---- Recovery reconciliation incident on the restored v1 policy ----
+        rec_base_ts = 1_700_000_000_000
+        rec_window_end = rec_base_ts + 60_000
+
+        def _rec_payload(batch_id: str, seed: int, extra: list[TunnelSample] | None = None) -> dict[str, Any]:
+            samples = generate_synthetic_tunnel_runs(24, seed=seed, include_padding=False, base_ts_ms=rec_base_ts)
+            if extra:
+                samples = list(samples) + extra
+            return {
+                "batch_id": batch_id, "policy_version": "v1.0-baseline", "batch_size": 8,
+                "window_start_ms": rec_base_ts, "window_end_ms": rec_window_end,
+                "samples": [asdict(s) for s in samples],
+            }
+
+        self.process_batch(_rec_payload("FAULT-REC-GOOD-1", 41))
+        blocked_extra = [
+            TunnelSample("FAULT-HOLE-1", "RUN-FAULT-BLOCKED", 501, "tap-blocked", rec_base_ts + 100,
+                         0.6, 1.1, 2.3, 1.0, -9999.0, 0.4, 95.0),
+            TunnelSample("FAULT-SPIKE-1", "RUN-FAULT-SPIKE", 502, "tap-1", rec_base_ts + 110,
+                         0.66, 1.5, 2.5, 1.0, 3.8, 0.44, 149.0),
+        ]
+        bad_payload = _rec_payload("FAULT-REC-WITHDRAWN", 42, blocked_extra)
+        self.process_batch(bad_payload)
+        self.process_batch(_rec_payload("FAULT-REC-GOOD-2", 43))
+        self.withdraw_batch("FAULT-REC-WITHDRAWN", reason="fault replay blocked-hole withdrawal",
+                            category="blocked_hole_batch")
+        retry_blocked = False
+        try:
+            self.process_batch(dict(bad_payload))
+        except BatchWithdrawnError:
+            retry_blocked = True
+
+        rec_result = self.reconcile_recovery(strategy="auto")
+        rec_report = rec_result["report"]
+        rec_coeffs_1 = list(rec_report["full_coefficients"])
+        recovery_ok = (
+            retry_blocked
+            and rec_report["parity_passed"]
+            and rec_report["published"]
+            and "FAULT-REC-WITHDRAWN" in rec_report["excluded_batch_ids"]
+            and rec_report["exclusion_counts"].get("withdrawn_batch", 0) >= 1
+            and rec_result["state"]["latest_checkpoint"]["checkpoint_id"].startswith("ckpt-recon-")
+            and rec_result["state"]["publication"]["state"] == "PUBLISHED"
+            and rec_result["state"]["alerts"]["open_total"] == 0
+        )
+        checks["recovery_reconciliation"] = bool(recovery_ok)
+
+        # A policy rollback after publication must keep the tombstone and the
+        # reconciled account reproducible (withdrawn batch never resurrects).
+        self.rollback_policy("v1.0-baseline")
+        tombstone_kept = self.ledger.is_withdrawn("FAULT-REC-WITHDRAWN")
+        rec_again = self.reconcile_recovery(strategy="full")
+        rec_report_2 = rec_again["report"]
+        rollback_safe = (
+            tombstone_kept
+            and rec_report_2["parity_passed"]
+            and rec_report_2["published"]
+            and "FAULT-REC-WITHDRAWN" in rec_report_2["excluded_batch_ids"]
+            and max(abs(a - b) for a, b in zip(rec_coeffs_1, rec_report_2["full_coefficients"])) < 1e-12
+        )
+        checks["rollback_does_not_resurrect_withdrawn"] = bool(rollback_safe)
+
         return {
             "all_passed": all(checks.values()), "checks": checks,
             "parity_max_coeff_diff": parity_res.max_coeff_diff, "parity_max_weight_diff": parity_res.max_weight_diff,
+            "recovery": {
+                "shard_parity_diff": rec_report["shard_parity_diff"],
+                "strategy": rec_report["strategy"],
+                "elapsed_ms": rec_report["elapsed_ms"],
+                "exclusion_counts": rec_report["exclusion_counts"],
+                "accounted_samples": rec_report["accounted_samples"],
+                "effective_samples": rec_report["effective_samples"],
+                "reconciliation_id": rec_report["reconciliation_id"],
+            },
         }

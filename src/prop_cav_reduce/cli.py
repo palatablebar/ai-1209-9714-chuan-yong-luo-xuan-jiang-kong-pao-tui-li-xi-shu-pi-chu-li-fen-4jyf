@@ -46,6 +46,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     replay_p.add_argument("--db-path", default=":memory:", help="SQLite WAL path or :memory:")
 
+    recover_p = sub.add_parser(
+        "recover",
+        aliases=["recovery", "reconcile"],
+        help="Replay the withdrawal incident and run recovery reconciliation (复原对账)",
+    )
+    recover_p.add_argument("--db-path", default=":memory:", help="SQLite WAL path or :memory:")
+    recover_p.add_argument("--items", type=int, default=600, help="Healthy synthetic samples in the fixture")
+    recover_p.add_argument("--seed", type=int, default=2026, help="Deterministic fixture seed")
+    recover_p.add_argument(
+        "--strategy", default="auto", choices=["auto", "full", "full_recompute", "staged", "staged_release"],
+        help="Recovery strategy (default: system decides by cost/alert churn)",
+    )
+    recover_p.add_argument("--no-publish", action="store_true", help="Reconcile without promoting the release")
+
+    rbench_p = sub.add_parser(
+        "recover-bench",
+        aliases=["recovery-bench"],
+        help="Benchmark thousand-group recovery time/peak memory against the full-round baseline",
+    )
+    rbench_p.add_argument("--items", type=int, default=1000, help="Total healthy samples")
+    rbench_p.add_argument("--batch-size", type=int, default=50, help="Micro-batch size")
+    rbench_p.add_argument("--seed", type=int, default=42, help="Deterministic seed")
+
     serve_p = sub.add_parser("serve", help="Start the ThreadingHTTPServer API")
     serve_p.add_argument("--host", default="0.0.0.0", help="Bind address")
     serve_p.add_argument("--port", type=int, default=8000, help="Listen port")
@@ -80,6 +103,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             coord.close()
         print(json.dumps(output, indent=2, ensure_ascii=True))
         return 0 if output.get("all_passed") else 1
+
+    if args.command in {"recover", "recovery", "reconcile"}:
+        coord = HydroCoordinator(db_path=args.db_path)
+        try:
+            output = coord.run_recovery_demo(
+                items=args.items, seed=args.seed,
+                strategy=args.strategy, auto_publish=not args.no_publish,
+            )
+        finally:
+            coord.close()
+        print(json.dumps(output, indent=2, ensure_ascii=True, default=str))
+        report = output.get("reconciliation", {})
+        ok = bool(report.get("parity_passed") and report.get("published"))
+        return 0 if ok or args.no_publish else 1
+
+    if args.command in {"recover-bench", "recovery-bench"}:
+        from prop_cav_reduce.recovery_reconcile import run_recovery_benchmark_with_report
+
+        metrics, report = run_recovery_benchmark_with_report(
+            items=args.items, batch_size=args.batch_size, seed=args.seed
+        )
+        output = {
+            "metrics": metrics.__dict__,
+            "reconciliation": {
+                "reconciliation_id": report.reconciliation_id,
+                "strategy": report.strategy,
+                "status": report.status,
+                "published": report.published,
+                "parity_passed": report.parity_passed,
+                "shard_parity_diff": report.shard_parity_diff,
+                "elapsed_ms": report.elapsed_ms,
+                "accounted_samples": report.accounted_samples,
+                "effective_samples": report.effective_samples,
+                "exclusion_counts": report.exclusion_counts,
+                "excluded_batch_ids": list(report.excluded_batch_ids),
+                "gate_verdict": report.gate_verdict,
+            },
+        }
+        print(json.dumps(output, indent=2, ensure_ascii=True))
+        return 0 if metrics.within_baseline else 1
 
     if args.command == "serve":
         db_path = args.db_path or _default_db_path()

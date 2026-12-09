@@ -23,5 +23,16 @@
     "tail_cavitation_sigma": 0.45,
     "tail_downweight": 0.65,
     "max_quarantine_ratio": 0.35
+  },
+  "recovery_reconcile": {
+    "parity_tolerance": 1e-9,
+    "full_recompute_max_samples": 1000,
+    "full_recompute_budget_ms": 2000.0,
+    "estimated_ms_per_sample": 0.05,
+    "max_stage_alerts": 6,
+    "min_staged_batches": 2,
+    "shard_shuffle_seed": 20261209,
+    "bench_time_ratio_limit": 2.5,
+    "bench_memory_ratio_limit": 1.8
   }
 }

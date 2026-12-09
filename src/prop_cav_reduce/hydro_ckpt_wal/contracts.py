@@ -19,6 +19,18 @@ class PayloadConflictError(LedgerError):
     """Raised when an existing batch_id is replayed with a different payload digest."""
 
 
+class BatchWithdrawnError(LedgerError):
+    """Raised when a retry or replay targets a batch already withdrawn/retracted.
+
+    Withdrawal tombstones are durable: idempotent retries, policy rollbacks and
+    concurrent replays must never resurrect a withdrawn batch.
+    """
+
+
+class ReconciliationError(LedgerError):
+    """Raised when recovery reconciliation cannot produce a verifiable account."""
+
+
 @dataclass(frozen=True)
 class PolicyVersionRecord:
     """Operating-condition policy parameters governing normalization and gating."""
